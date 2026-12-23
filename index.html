@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>إدراك: تجربة النموذج</title>
+<style>
+:root{color-scheme:light dark}
+body{font-family:system-ui;margin:0 auto;padding:16px;max-width:600px;line-height:1.7}
+h1{font-size:1.4rem}
+button,textarea{font:inherit;width:100%;box-sizing:border-box;padding:12px;margin:6px 0;border-radius:8px}
+#out,#log{white-space:pre-wrap;border:1px solid #888;border-radius:8px;padding:12px;min-height:3em;margin:8px 0}
+</style>
+</head>
+<body>
+<h1>إدراك: تجربة النموذج</h1>
+<p>التحميل الأول حوالي 400 ميجابايت. استخدم الواي فاي وخلّ الشاشة مفتوحة.</p>
+<div id="log">جاهز.</div>
+<button id="load">١. حمّل النموذج</button>
+<textarea id="q" rows="3">ما الفرق بين التخطيط والتنفيذ؟ أجب في جملتين.</textarea>
+<button id="ask" disabled>٢. اسأل</button>
+<button id="stop" disabled>إيقاف</button>
+<div id="out"></div>
+
+<script type="module">
+const $ = id => document.getElementById(id);
+const say = t => $('log').textContent = t;
+const mark = s => { try { s ? localStorage.setItem('stage', s) : localStorage.removeItem('stage'); } catch {} };
+const CDN = 'https://cdn.jsdelivr.net/npm/@wllama/wllama@4.0.0/esm/';
+const MODEL = 'https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf';
+let wllama, ctrl;
+
+try {
+  const last = localStorage.getItem('stage');
+  if (last) say('المرة الماضية انقطعت الصفحة أثناء: ' + last);
+} catch {}
+
+$('load').onclick = async () => {
+  $('load').disabled = true;
+  const start = performance.now();
+  try {
+    mark('تحميل النموذج');
+    say('جاري التجهيز...');
+    const { Wllama } = await import(CDN + 'index.js');
+    wllama = new Wllama({ default: CDN + 'wasm/wllama.wasm' });
+    await wllama.loadModelFromUrl(MODEL, {
+      n_ctx: 1024,
+      n_threads: 1,
+      n_gpu_layers: 0,
+      progressCallback: ({ loaded, total }) =>
+        say('التنزيل: ' + Math.round(loaded / total * 100) + '%')
+    });
+    say('النموذج جاهز. الوقت: ' + Math.round((performance.now() - start) / 1000) + ' ثانية');
+    $('ask').disabled = false;
+  } catch (e) {
+    say('فشل التحميل: ' + e.message);
+    $('load').disabled = false;
+  }
+  mark(null);
+};
+
+$('ask').onclick = async () => {
+  $('ask').disabled = true;
+  $('stop').disabled = false;
+  $('out').textContent = '';
+  ctrl = new AbortController();
+  const start = performance.now();
+  let first = 0, count = 0, text = '';
+  try {
+    mark('توليد الجواب');
+    say('يفكر...');
+    await wllama.createChatCompletion({
+      messages: [{ role: 'user', content: $('q').value }],
+      max_tokens: 200,
+      temperature: 0.7,
+      chat_template_kwargs: { enable_thinking: false },
+      abortSignal: ctrl.signal,
+      stream: true,
+      onData: chunk => {
+        const piece = chunk.choices[0]?.delta?.content;
+        if (!piece) return;
+        if (!first) first = performance.now();
+        count++;
+        text += piece;
+        $('out').textContent = text.replace(/<\/?think>/g, '').trim();
+      }
+    });
+    const secs = (performance.now() - first) / 1000;
+    say('أول كلمة بعد ' + ((first - start) / 1000).toFixed(1) + ' ثانية. السرعة تقريباً ' + (count / secs).toFixed(1) + ' جزء في الثانية.');
+  } catch (e) {
+    say(ctrl.signal.aborted ? 'تم الإيقاف.' : 'خطأ: ' + e.message);
+  }
+  mark(null);
+  $('ask').disabled = false;
+  $('stop').disabled = true;
+};
+
+$('stop').onclick = () => ctrl?.abort();
+</script>
+</body>
+</html>
